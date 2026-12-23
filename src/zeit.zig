@@ -1392,8 +1392,17 @@ pub const Time = struct {
                 'e' => try writer.print("{d: >2}", .{self.day}),
                 'f' => try writer.print("{d:0>3}{d:0>3}", .{ self.millisecond, self.microsecond }),
                 'F' => try self.strftime(writer, "%Y-%m-%d"),
-                'G' => return error.UnsupportedSpecifier,
-                'g' => return error.UnsupportedSpecifier,
+                'G', 'g', 'V' => {
+                    const days = daysFromCivil(
+                        .{ .year = self.year, .month = self.month, .day = self.day },
+                    );
+                    const iso = isoWeekFromDays(days);
+                    switch (b) {
+                        'G' => try writer.print("{d}", .{iso.year}),
+                        'g' => try writer.print("{d:0>2}", .{@abs(iso.year) % 100}),
+                        else => try writer.print("{d:0>2}", .{iso.week}),
+                    }
+                },
                 'H' => try writer.print("{d:0>2}", .{self.hour}),
                 'I' => {
                     switch (self.hour) {
@@ -1464,7 +1473,6 @@ pub const Time = struct {
                     else
                         try writer.print("{d:0>2}", .{(day_of_year + 7 - first_sunday) / 7});
                 },
-                'V' => return error.UnsupportedSpecifier,
                 'w' => {
                     const days = daysFromCivil(
                         .{ .year = self.year, .month = self.month, .day = self.day },
@@ -1899,6 +1907,49 @@ test "weekdayFromDays" {
     }
 }
 
+pub const IsoWeek = struct {
+    /// ISO week-numbering year. Differs from the calendar year for some dates near January 1st
+    year: i32,
+    week: u6, // 1-53
+};
+
+/// Returns the ISO 8601 week given a number of days since the Unix epoch. A week belongs to the
+/// year that contains its Thursday.
+/// https://www.benjoffe.com/fast-iso-week-date
+pub fn isoWeekFromDays(days: Days) IsoWeek {
+    const weekday: Days = @backingInt(weekdayFromDays(days));
+    const iso_weekday = if (weekday == 0) 7 else weekday;
+    const thursday = civilFromDays(days + (4 - iso_weekday));
+    const day_of_year: u32 = thursday.month.daysBefore(thursday.year) + thursday.day;
+    return .{
+        .year = thursday.year,
+        // (day_of_year - 1) / 7 + 1
+        .week = @intCast((day_of_year + 7) * 73 / 512),
+    };
+}
+
+test "isoWeekFromDays" {
+    const cases = [_]struct { Date, IsoWeek }{
+        // Thursday January 1st starts a 53 week year
+        .{ .{ .year = 2025, .month = .dec, .day = 28 }, .{ .year = 2025, .week = 52 } },
+        .{ .{ .year = 2025, .month = .dec, .day = 29 }, .{ .year = 2026, .week = 1 } },
+        .{ .{ .year = 2026, .month = .dec, .day = 23 }, .{ .year = 2026, .week = 52 } },
+        .{ .{ .year = 2027, .month = .jan, .day = 3 }, .{ .year = 2026, .week = 53 } },
+        .{ .{ .year = 2027, .month = .jan, .day = 4 }, .{ .year = 2027, .week = 1 } },
+        // A leap year that starts on Wednesday also has 53 weeks
+        .{ .{ .year = 2020, .month = .dec, .day = 31 }, .{ .year = 2020, .week = 53 } },
+        // Sunday January 1st belongs to a 52 week year
+        .{ .{ .year = 2023, .month = .jan, .day = 1 }, .{ .year = 2022, .week = 52 } },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqual(case[1], isoWeekFromDays(daysFromCivil(case[0])));
+    }
+
+    // The nearest Thursday is in range for every representable day
+    _ = isoWeekFromDays(std.math.minInt(Days));
+    _ = isoWeekFromDays(std.math.maxInt(Days));
+}
+
 /// Ben Joffe's very fast 64-bit date algorithm
 /// https://www.benjoffe.com/fast-date-64
 pub fn civilFromDays(days: Days) Date {
@@ -2041,6 +2092,11 @@ test "fmtStrftime" {
     writer.end = 0;
     try time.strftime(&writer, "%w %W %x %X %y %Y %z %Z");
     try std.testing.expectEqualStrings("4 00 01/01/70 00:00:00 70 1970 +0000 UTC", writer.buffered());
+
+    writer.end = 0;
+    const new_year: Time = .{ .year = 2010, .month = .jan, .day = 3 };
+    try new_year.strftime(&writer, "%Y %G-W%V-%u %g");
+    try std.testing.expectEqualStrings("2010 2009-W53-7 09", writer.buffered());
 
     writer.end = 0;
     var d3 = time;

@@ -434,14 +434,11 @@ pub const Month = enum(u4) {
     }
 
     /// the number of days in a year before this month
+    /// https://www.benjoffe.com/fast-iso-week-date
     pub fn daysBefore(self: Month, year: i32) u9 {
-        var m = @backingInt(self) - 1;
-        var result: u9 = 0;
-        while (m > 0) : (m -= 1) {
-            const month: Month = @fromBackingInt(m);
-            result += month.lastDay(year);
-        }
-        return result;
+        const m: u32 = @backingInt(self);
+        const correction: u32 = if (m <= 2) 30 else if (isLeapYear(year)) 31 else 32;
+        return @intCast(m * 489 / 16 - correction);
     }
 
     test "daysBefore" {
@@ -449,6 +446,14 @@ pub const Month = enum(u4) {
         try std.testing.expectEqual(0, Month.jan.daysBefore(2001));
         try std.testing.expectEqual(31, Month.feb.daysBefore(2001));
         try std.testing.expectEqual(59, Month.mar.daysBefore(2001));
+
+        for ([_]i32{ 2000, 2001 }) |year| {
+            var expected: u9 = 0;
+            for (std.enums.values(Month)) |month| {
+                try std.testing.expectEqual(expected, month.daysBefore(year));
+                expected += month.lastDay(year);
+            }
+        }
     }
 };
 

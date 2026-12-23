@@ -685,6 +685,33 @@ pub const Time = struct {
                     }
                 },
                 .month_or_ordinal => {
+                    if (iso[i] == 'W') { // week date: Www, WwwD, or Www-D
+                        const date_end = std.mem.indexOfAnyPos(u8, iso, i, " T") orelse iso.len;
+                        const token = iso[i + 1 .. date_end];
+                        const day_str = switch (token.len) {
+                            // Without a weekday, use Monday. A time needs a complete date
+                            2 => if (date_end == iso.len) "1" else return error.InvalidISO8601,
+                            3 => token[2..],
+                            4 => if (token[2] == '-') token[3..] else return error.InvalidISO8601,
+                            else => return error.InvalidISO8601,
+                        };
+                        const week = try parseInt(u8, token[0..2], 10);
+                        const weekday = try parseInt(u8, day_str, 10);
+                        const weeks: u8 = if (isLongIsoYear(time.year)) 53 else 52;
+                        if (week < 1 or week > weeks) return error.InvalidISO8601;
+                        if (weekday < 1 or weekday > 7) return error.InvalidISO8601;
+
+                        const date = civilFromDays(daysFromIsoWeek(
+                            .{ .year = time.year, .week = @intCast(week) },
+                            @fromBackingInt(@intCast(weekday % 7)),
+                        ));
+                        time.year = date.year;
+                        time.month = date.month;
+                        time.day = date.day;
+                        i = date_end + 1;
+                        state = .hour;
+                        continue;
+                    }
                     const token_end = std.mem.indexOfAnyPos(u8, iso, i, "- T") orelse iso.len;
                     switch (token_end - i) {
                         2 => {
@@ -821,6 +848,38 @@ pub const Time = struct {
             try std.testing.expectEqual(2000, ordinal_ext.year);
             try std.testing.expectEqual(.feb, ordinal_ext.month);
             try std.testing.expectEqual(12, ordinal_ext.day);
+        }
+        {
+            const cases = [_]struct { []const u8, Time }{
+                .{ "2026-W52-3", .{ .year = 2026, .month = .dec, .day = 23 } },
+                .{ "2026W523", .{ .year = 2026, .month = .dec, .day = 23 } },
+                .{ "2026-W52", .{ .year = 2026, .month = .dec, .day = 21 } },
+                .{ "2026W52", .{ .year = 2026, .month = .dec, .day = 21 } },
+                // the calendar year differs from the week year
+                .{ "2026-W01-1", .{ .year = 2025, .month = .dec, .day = 29 } },
+                .{ "2026-W53-7", .{ .year = 2027, .month = .jan, .day = 3 } },
+                .{ "2026-W52-3T11:12:13Z", .{ .year = 2026, .month = .dec, .day = 23, .hour = 11, .minute = 12, .second = 13 } },
+                .{ "2026W523T111213-0600", .{ .year = 2026, .month = .dec, .day = 23, .hour = 11, .minute = 12, .second = 13, .offset = -6 * s_per_hour } },
+            };
+            for (cases) |case| {
+                try std.testing.expectEqualDeep(case[1], try Time.fromISO8601(case[0]));
+            }
+
+            const invalid = [_][]const u8{
+                "2025-W53-1", // 2025 has 52 weeks
+                "2026-W54-1",
+                "2026-W00-1",
+                "2026-W52-0",
+                "2026-W52-8",
+                "2026-W",
+                "2026-W5",
+                "2026-W52-",
+                "2026-W52-33",
+                "2026-W52T11",
+            };
+            for (invalid) |text| {
+                if (Time.fromISO8601(text)) |_| return error.TestUnexpectedResult else |_| {}
+            }
         }
         {
             const ymdh = try Time.fromISO8601("20000212 11");
@@ -1926,6 +1985,62 @@ pub fn isoWeekFromDays(days: Days) IsoWeek {
         // (day_of_year - 1) / 7 + 1
         .week = @intCast((day_of_year + 7) * 73 / 512),
     };
+}
+
+/// Returns the number of days since the Unix epoch for a weekday in an ISO 8601 week
+/// https://www.benjoffe.com/fast-iso-week-date
+pub fn daysFromIsoWeek(iso: IsoWeek, weekday: Weekday) Days {
+    // Enough 400 year eras to make every year in the range of Days positive
+    const eras = 14_704;
+    const shift = eras * 146_097 + 722_089;
+    const year: u32 = @intCast(@as(i64, iso.year) + eras * 400);
+
+    // January 4th is always in week 1. Its weekday is folded into the constants
+    const cen = (year - 1) / 100;
+    const year_days = (@as(u64, year + 7) * 1461 >> 2) - cen + (cen >> 2);
+    // year_days % 7. The 64 bit multiplier keeps this exact for the whole range
+    const multiplier: u64 = (1 << 64) / 7 + 1;
+    const remainder = (year_days *% multiplier) >> 61;
+
+    const iso_weekday: u32 = if (weekday == .sun) 7 else @backingInt(weekday);
+    const days = year_days - remainder + 7 * @as(u32, iso.week) + iso_weekday;
+    return @intCast(@as(i64, @intCast(days)) - shift);
+}
+
+test "daysFromIsoWeek" {
+    // Round trip one full 400 year cycle and both ends of the range
+    const ranges = [_][2]Days{
+        .{ std.math.minInt(Days), std.math.minInt(Days) + 1000 },
+        .{ -146_097, 1000 },
+        .{ std.math.maxInt(Days) - 1000, std.math.maxInt(Days) },
+    };
+    for (ranges) |range| {
+        var days = range[0];
+        while (true) : (days += 1) {
+            try std.testing.expectEqual(days, daysFromIsoWeek(isoWeekFromDays(days), weekdayFromDays(days)));
+            if (days == range[1]) break;
+        }
+    }
+}
+
+/// Returns true if the ISO 8601 week-numbering year has 53 weeks instead of 52. The constants fit
+/// the pattern of long years, which repeats every 400 years.
+/// https://www.benjoffe.com/fast-iso-week-date
+pub fn isLongIsoYear(year: i32) bool {
+    const year_step = 11680;
+    // Floor division by 100: https://www.benjoffe.com/fast-floordiv
+    const cen: i32 = @intCast((@as(i64, year) * 1374389535 + 687144960) >> 37);
+    const phase: u32 = @bitCast(cen + 8 * (cen >> 2) + 126);
+    return @as(u16, @truncate(@as(u32, @bitCast(year)) *% year_step +% phase *% 58496)) < year_step;
+}
+
+test "isLongIsoYear" {
+    // December 28th is always in the last week of its ISO year
+    var year: i32 = -400;
+    while (year < 2400) : (year += 1) {
+        const last = isoWeekFromDays(daysFromCivil(.{ .year = year, .month = .dec, .day = 28 }));
+        try std.testing.expectEqual(last.week == 53, isLongIsoYear(year));
+    }
 }
 
 test "isoWeekFromDays" {

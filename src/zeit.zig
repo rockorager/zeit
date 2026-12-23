@@ -655,6 +655,16 @@ pub const Time = struct {
         };
     }
 
+    /// Returns true if every calendar and clock field is within range. A
+    /// second value of 60 is accepted to allow for leap seconds.
+    fn isValid(self: Time) bool {
+        return self.day >= 1 and
+            self.day <= self.month.lastDay(self.year) and
+            self.hour <= 23 and
+            self.minute <= 59 and
+            self.second <= 60;
+    }
+
     pub fn fromISO8601(iso: []const u8) !Time {
         const parseInt = std.fmt.parseInt;
         var time: Time = .{};
@@ -716,11 +726,14 @@ pub const Time = struct {
                     switch (token_end - i) {
                         2 => {
                             const m: u4 = try parseInt(u4, iso[i..token_end], 10);
+                            if (m < 1 or m > 12) return error.InvalidISO8601;
                             time.month = @fromBackingInt(m);
                             state = .day;
                         },
                         3 => { // ordinal
                             const doy = try parseInt(u9, iso[i..token_end], 10);
+                            const days_in_year: u9 = if (isLeapYear(time.year)) 366 else 365;
+                            if (doy < 1 or doy > days_in_year) return error.InvalidISO8601;
                             var m: u4 = 1;
                             var days: u9 = 0;
                             while (m <= 12) : (m += 1) {
@@ -738,6 +751,7 @@ pub const Time = struct {
                         },
                         4 => { // MMDD
                             const m: u4 = try parseInt(u4, iso[i .. i + 2], 10);
+                            if (m < 1 or m > 12) return error.InvalidISO8601;
                             time.month = @fromBackingInt(m);
                             time.day = try parseInt(u5, iso[i + 2 .. token_end], 10);
                             state = .hour;
@@ -810,6 +824,7 @@ pub const Time = struct {
                 },
             }
         }
+        if (!time.isValid()) return error.InvalidISO8601;
         return time;
     }
 
@@ -961,6 +976,33 @@ pub const Time = struct {
             try std.testing.expectEqual(44, basic.second);
             try std.testing.expectEqual(0, basic.offset);
         }
+    }
+
+    test "fromISO8601 rejects out-of-range fields" {
+        const invalid = [_][]const u8{
+            "2026-01-13T31:63:63Z",
+            "2026-01-13T24:00:00Z",
+            "2026-01-13T23:60:00Z",
+            "2026-01-13T23:59:61Z",
+            "2026-00-13",
+            "2026-13-13",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-01-00",
+            "20260000",
+            "20261301",
+            "2026-000",
+            "2026-366",
+        };
+        for (invalid) |text| {
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601(text));
+        }
+        // leap second, leap day and last ordinal day of a leap year are valid
+        _ = try Time.fromISO8601("2016-12-31T23:59:60Z");
+        _ = try Time.fromISO8601("2024-02-29");
+        const ordinal = try Time.fromISO8601("2024-366");
+        try std.testing.expectEqual(.dec, ordinal.month);
+        try std.testing.expectEqual(31, ordinal.day);
     }
 
     /// Parse an RFC 5322 date-time string (e.g., "Thu, 13 Feb 1969 23:32:54 -0330").
@@ -1126,6 +1168,7 @@ pub const Time = struct {
                 },
             }
         }
+        if (!time.isValid()) return error.InvalidFormat;
         return time;
     }
 
@@ -1209,6 +1252,19 @@ pub const Time = struct {
         }
     }
 
+    test "fromRFC5322 rejects out-of-range fields" {
+        const invalid = [_][]const u8{
+            "Thu, 31 Feb 1969 23:32:54 -0330",
+            "Thu, 00 Feb 1969 23:32:54 -0330",
+            "Thu, 13 Feb 1969 24:32:54 -0330",
+            "Thu, 13 Feb 1969 23:60:54 -0330",
+            "Thu, 13 Feb 1969 23:32:61 -0330",
+        };
+        for (invalid) |text| {
+            try std.testing.expectError(error.InvalidFormat, Time.fromRFC5322(text));
+        }
+    }
+
     pub fn fromRFC1123(http_date: []const u8) !Time {
         const parseInt = std.fmt.parseInt;
         var time: Time = .{};
@@ -1276,6 +1332,7 @@ pub const Time = struct {
             assert(std.mem.eql(u8, http_date[i..], "GMT"));
             time.offset = 0;
         }
+        if (!time.isValid()) return error.InvalidFormat;
         return time;
     }
 
@@ -1289,6 +1346,19 @@ pub const Time = struct {
             try std.testing.expectEqual(49, time.minute);
             try std.testing.expectEqual(37, time.second);
             try std.testing.expectEqual(0, time.offset);
+        }
+    }
+
+    test "fromRFC1123 rejects out-of-range fields" {
+        const invalid = [_][]const u8{
+            "Sun, 31 Nov 1994 08:49:37 GMT",
+            "Sun, 00 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 31:49:37 GMT",
+            "Sun, 06 Nov 1994 08:63:37 GMT",
+            "Sun, 06 Nov 1994 08:49:63 GMT",
+        };
+        for (invalid) |text| {
+            try std.testing.expectError(error.InvalidFormat, Time.fromRFC1123(text));
         }
     }
 

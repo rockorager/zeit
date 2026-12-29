@@ -672,16 +672,20 @@ pub const Time = struct {
         while (i < iso.len) {
             switch (state) {
                 .year => {
-                    if (iso.len <= 4) {
-                        // year only data
-                        const int = try parseInt(i32, iso, 10);
-                        time.year = int * std.math.pow(i32, 10, @as(i32, @intCast(4 - iso.len)));
+                    if (iso.len == 4) { // year only data
+                        time.year = try parseInt(i32, iso, 10);
                         break;
-                    } else {
-                        time.year = try parseInt(i32, iso[0..4], 10);
-                        state = .month_or_ordinal;
-                        i += 4;
-                        if (iso[i] == '-') i += 1;
+                    }
+                    if (iso.len < 4) { // the year must be four digits
+                        return error.InvalidISO8601;
+                    }
+                    time.year = try parseInt(i32, iso[0..4], 10);
+                    state = .month_or_ordinal;
+                    i += 4;
+                    if (iso[i] == '-') {
+                        i += 1;
+                        // the dash introduces the month, which must be present
+                        if (i == iso.len) return error.InvalidISO8601;
                     }
                 },
                 .month_or_ordinal => {
@@ -709,6 +713,8 @@ pub const Time = struct {
                         time.month = date.month;
                         time.day = date.day;
                         i = date_end + 1;
+                        // the separator must not be the last character
+                        if (i == iso.len) return error.InvalidISO8601;
                         state = .hour;
                         continue;
                     }
@@ -745,24 +751,28 @@ pub const Time = struct {
                         else => return error.InvalidISO8601,
                     }
                     i = token_end + 1;
+                    // the separator must not be the last character
+                    if (i == iso.len) return error.InvalidISO8601;
                 },
                 .day => {
-                    if (i + 2 > iso.len) return error.InvalidFormat;
+                    if (i + 2 > iso.len) return error.InvalidISO8601;
                     time.day = try parseInt(u5, iso[i .. i + 2], 10);
                     // add 3 instead of 2 because we either have a trailing ' ',
                     // 'T', or EOF
                     i += 3;
+                    // the separator must not be the last character
+                    if (i == iso.len) return error.InvalidISO8601;
                     state = .hour;
                 },
                 .hour => {
-                    if (i + 2 > iso.len) return error.InvalidFormat;
+                    if (i + 2 > iso.len) return error.InvalidISO8601;
                     time.hour = try parseInt(u5, iso[i .. i + 2], 10);
                     i += 2;
                     state = .minute;
                 },
                 .minute => {
                     if (iso[i] == ':') i += 1;
-                    if (i + 2 > iso.len) return error.InvalidFormat;
+                    if (i + 2 > iso.len) return error.InvalidISO8601;
                     time.minute = try parseInt(u6, iso[i .. i + 2], 10);
                     i += 2;
                     state = .minute_fraction_or_second;
@@ -773,10 +783,10 @@ pub const Time = struct {
                     if (b == ':') {
                         i += 1;
                         // the colon introduces the seconds, which must be two digits
-                        if (i + 2 > iso.len) return error.InvalidFormat;
+                        if (i + 2 > iso.len) return error.InvalidISO8601;
                     }
                     if (std.ascii.isDigit(iso[i])) {
-                        if (i + 2 > iso.len) return error.InvalidFormat;
+                        if (i + 2 > iso.len) return error.InvalidISO8601;
                         time.second = try parseInt(u6, iso[i .. i + 2], 10);
                         i += 2;
                     }
@@ -788,14 +798,14 @@ pub const Time = struct {
                         '+', '-' => {
                             const sign: i32 = if (iso[i] == '-') -1 else 1;
                             i += 1;
-                            if (i + 2 > iso.len) return error.InvalidFormat;
+                            if (i + 2 > iso.len) return error.InvalidISO8601;
                             const hour = try parseInt(u5, iso[i .. i + 2], 10);
                             i += 2;
                             time.offset = sign * hour * s_per_hour;
                             if (i == iso.len) break;
                             if (iso[i] == ':') i += 1;
                             // the offset minutes must be two digits
-                            if (i + 2 > iso.len) return error.InvalidFormat;
+                            if (i + 2 > iso.len) return error.InvalidISO8601;
                             const minute = try parseInt(u6, iso[i .. i + 2], 10);
                             time.offset += sign * minute * s_per_min;
                             i += 2;
@@ -832,17 +842,35 @@ pub const Time = struct {
 
     test "fromISO8601" {
         {
-            const year = try Time.fromISO8601("2000");
-            try std.testing.expectEqual(2000, year.year);
+            const year2000 = try Time.fromISO8601("2000");
+            try std.testing.expectEqual(2000, year2000.year);
+
+            const year200 = try Time.fromISO8601("0200");
+            try std.testing.expectEqual(200, year200.year);
+
+            // year is too short
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("200"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("02"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("002"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("020"));
         }
         {
             const ym = try Time.fromISO8601("200002");
             try std.testing.expectEqual(2000, ym.year);
             try std.testing.expectEqual(.feb, ym.month);
 
+            // month is too short
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20001"));
+
             const ym_ext = try Time.fromISO8601("2000-02");
             try std.testing.expectEqual(2000, ym_ext.year);
             try std.testing.expectEqual(.feb, ym_ext.month);
+
+            // month is missing/too short
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-1"));
         }
         {
             const ymd = try Time.fromISO8601("20000212");
@@ -850,13 +878,18 @@ pub const Time = struct {
             try std.testing.expectEqual(.feb, ymd.month);
             try std.testing.expectEqual(12, ymd.day);
 
+            // time is missing
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20000212-"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20000212T"));
+
             const ymd_ext = try Time.fromISO8601("2000-02-12");
             try std.testing.expectEqual(2000, ymd_ext.year);
             try std.testing.expectEqual(.feb, ymd_ext.month);
             try std.testing.expectEqual(12, ymd_ext.day);
 
-            // day is too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2000-02-1"));
+            // day is missing/too short
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-1"));
         }
         {
             const ordinal = try Time.fromISO8601("2000031");
@@ -894,8 +927,10 @@ pub const Time = struct {
                 "2026-W",
                 "2026-W5",
                 "2026-W52-",
+                "2026-W52-3 ", // time is missing
                 "2026-W52-33",
                 "2026-W52T11",
+                "2026W523 ", // time is missing
             };
             for (invalid) |text| {
                 if (Time.fromISO8601(text)) |_| return error.TestUnexpectedResult else |_| {}
@@ -909,7 +944,7 @@ pub const Time = struct {
             try std.testing.expectEqual(11, ymdh.hour);
 
             // hour is too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("20000212 1"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20000212 1"));
 
             const ymdh_ext = try Time.fromISO8601("2000-02-12T11");
             try std.testing.expectEqual(2000, ymdh_ext.year);
@@ -917,8 +952,11 @@ pub const Time = struct {
             try std.testing.expectEqual(12, ymdh_ext.day);
             try std.testing.expectEqual(11, ymdh_ext.hour);
 
-            // hour is too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2000-02-12T1"));
+            // hour is missing/too short
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02T"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12 "));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12T"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12T1"));
         }
         {
             const ymdhm = try Time.fromISO8601("2025-05-19T11:23");
@@ -929,8 +967,8 @@ pub const Time = struct {
             try std.testing.expectEqual(23, ymdhm.minute);
 
             // minute is missing/too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:"));
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:2"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:2"));
         }
         {
             const ymdhms = try Time.fromISO8601("2025-05-19T11:23:45");
@@ -942,8 +980,8 @@ pub const Time = struct {
             try std.testing.expectEqual(45, ymdhms.second);
 
             // second is missing/too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23:"));
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23:4"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23:"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23:4"));
         }
         {
             const full = try Time.fromISO8601("20000212 111213Z");
@@ -991,12 +1029,12 @@ pub const Time = struct {
             try std.testing.expectEqual(2 * s_per_hour, ext_offset.offset);
 
             // offset hour is missing/too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+"));
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+0"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23+"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23+0"));
 
             // offset minute is missing/too short
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+02:"));
-            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+02:5"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23+02:"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2025-05-19T11:23+02:5"));
         }
         {
             const basic = try Time.fromISO8601("20240224T154944");

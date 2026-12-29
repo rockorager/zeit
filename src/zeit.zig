@@ -672,14 +672,13 @@ pub const Time = struct {
         while (i < iso.len) {
             switch (state) {
                 .year => {
-                    if (iso.len == 4) { // year only data
-                        time.year = try parseInt(i32, iso, 10);
-                        break;
-                    }
-                    if (iso.len < 4) { // the year must be four digits
-                        return error.InvalidISO8601;
+                    // the year must be four digits, without a sign
+                    if (iso.len < 4) return error.InvalidISO8601;
+                    for (iso[0..4]) |c| {
+                        if (!std.ascii.isDigit(c)) return error.InvalidISO8601;
                     }
                     time.year = try parseInt(i32, iso[0..4], 10);
+                    if (iso.len == 4) break; // year only data
                     state = .month_or_ordinal;
                     i += 4;
                     if (iso[i] == '-') {
@@ -750,6 +749,9 @@ pub const Time = struct {
                         },
                         else => return error.InvalidISO8601,
                     }
+                    // only ' ' or 'T' may separate the date from the time
+                    if (state == .hour and token_end < iso.len and iso[token_end] == '-')
+                        return error.InvalidISO8601;
                     i = token_end + 1;
                     // the separator must not be the last character
                     if (i == iso.len) return error.InvalidISO8601;
@@ -757,9 +759,11 @@ pub const Time = struct {
                 .day => {
                     if (i + 2 > iso.len) return error.InvalidISO8601;
                     time.day = try parseInt(u5, iso[i .. i + 2], 10);
-                    // add 3 instead of 2 because we either have a trailing ' ',
-                    // 'T', or EOF
-                    i += 3;
+                    i += 2;
+                    if (i == iso.len) break;
+                    // only ' ' or 'T' may separate the date from the time
+                    if (iso[i] != ' ' and iso[i] != 'T') return error.InvalidISO8601;
+                    i += 1;
                     // the separator must not be the last character
                     if (i == iso.len) return error.InvalidISO8601;
                     state = .hour;
@@ -855,6 +859,11 @@ pub const Time = struct {
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("02"));
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("002"));
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("020"));
+
+            // year has a sign
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("+200"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("-200"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("-200-02"));
         }
         {
             const ym = try Time.fromISO8601("200002");
@@ -957,6 +966,14 @@ pub const Time = struct {
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12 "));
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12T"));
             try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12T1"));
+
+            // only ' ' or 'T' separates the date from the time
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12x11"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12-11"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12+02:00"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12Z"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("20000212-11"));
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000043-11"));
         }
         {
             const ymdhm = try Time.fromISO8601("2025-05-19T11:23");

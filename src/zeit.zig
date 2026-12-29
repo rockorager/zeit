@@ -747,6 +747,7 @@ pub const Time = struct {
                     i = token_end + 1;
                 },
                 .day => {
+                    if (i + 2 > iso.len) return error.InvalidFormat;
                     time.day = try parseInt(u5, iso[i .. i + 2], 10);
                     // add 3 instead of 2 because we either have a trailing ' ',
                     // 'T', or EOF
@@ -754,12 +755,14 @@ pub const Time = struct {
                     state = .hour;
                 },
                 .hour => {
+                    if (i + 2 > iso.len) return error.InvalidFormat;
                     time.hour = try parseInt(u5, iso[i .. i + 2], 10);
                     i += 2;
                     state = .minute;
                 },
                 .minute => {
                     if (iso[i] == ':') i += 1;
+                    if (i + 2 > iso.len) return error.InvalidFormat;
                     time.minute = try parseInt(u6, iso[i .. i + 2], 10);
                     i += 2;
                     state = .minute_fraction_or_second;
@@ -767,8 +770,13 @@ pub const Time = struct {
                 .minute_fraction_or_second => {
                     const b = iso[i];
                     if (b == '.') return error.UnhandledFormat; // TODO:
-                    if (b == ':') i += 1;
+                    if (b == ':') {
+                        i += 1;
+                        // the colon introduces the seconds, which must be two digits
+                        if (i + 2 > iso.len) return error.InvalidFormat;
+                    }
                     if (std.ascii.isDigit(iso[i])) {
+                        if (i + 2 > iso.len) return error.InvalidFormat;
                         time.second = try parseInt(u6, iso[i .. i + 2], 10);
                         i += 2;
                     }
@@ -780,11 +788,14 @@ pub const Time = struct {
                         '+', '-' => {
                             const sign: i32 = if (iso[i] == '-') -1 else 1;
                             i += 1;
+                            if (i + 2 > iso.len) return error.InvalidFormat;
                             const hour = try parseInt(u5, iso[i .. i + 2], 10);
                             i += 2;
                             time.offset = sign * hour * s_per_hour;
-                            if (i >= iso.len - 1) break;
+                            if (i == iso.len) break;
                             if (iso[i] == ':') i += 1;
+                            // the offset minutes must be two digits
+                            if (i + 2 > iso.len) return error.InvalidFormat;
                             const minute = try parseInt(u6, iso[i .. i + 2], 10);
                             time.offset += sign * minute * s_per_min;
                             i += 2;
@@ -837,6 +848,9 @@ pub const Time = struct {
             try std.testing.expectEqual(2000, ymd_ext.year);
             try std.testing.expectEqual(.feb, ymd_ext.month);
             try std.testing.expectEqual(12, ymd_ext.day);
+
+            // day is too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2000-02-1"));
         }
         {
             const ordinal = try Time.fromISO8601("2000031");
@@ -888,11 +902,17 @@ pub const Time = struct {
             try std.testing.expectEqual(12, ymdh.day);
             try std.testing.expectEqual(11, ymdh.hour);
 
+            // hour is too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("20000212 1"));
+
             const ymdh_ext = try Time.fromISO8601("2000-02-12T11");
             try std.testing.expectEqual(2000, ymdh_ext.year);
             try std.testing.expectEqual(.feb, ymdh_ext.month);
             try std.testing.expectEqual(12, ymdh_ext.day);
             try std.testing.expectEqual(11, ymdh_ext.hour);
+
+            // hour is too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2000-02-12T1"));
         }
         {
             const ymdhm = try Time.fromISO8601("2025-05-19T11:23");
@@ -901,6 +921,23 @@ pub const Time = struct {
             try std.testing.expectEqual(19, ymdhm.day);
             try std.testing.expectEqual(11, ymdhm.hour);
             try std.testing.expectEqual(23, ymdhm.minute);
+
+            // minute is missing/too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:"));
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:2"));
+        }
+        {
+            const ymdhms = try Time.fromISO8601("2025-05-19T11:23:45");
+            try std.testing.expectEqual(2025, ymdhms.year);
+            try std.testing.expectEqual(.may, ymdhms.month);
+            try std.testing.expectEqual(19, ymdhms.day);
+            try std.testing.expectEqual(11, ymdhms.hour);
+            try std.testing.expectEqual(23, ymdhms.minute);
+            try std.testing.expectEqual(45, ymdhms.second);
+
+            // second is missing/too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23:"));
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23:4"));
         }
         {
             const full = try Time.fromISO8601("20000212 111213Z");
@@ -926,20 +963,25 @@ pub const Time = struct {
             try std.testing.expectEqual(0, s_frac.nanosecond);
         }
         {
-            const offset = try Time.fromISO8601("2000-02-12T11:12:13.123-12:00");
-            try std.testing.expectEqual(-12 * s_per_hour, offset.offset);
-        }
-        {
-            const offset = try Time.fromISO8601("2000-02-12T11:12:13+12:30");
-            try std.testing.expectEqual(12 * s_per_hour + 30 * s_per_min, offset.offset);
-        }
-        {
-            const offset = try Time.fromISO8601("2025-05-19T11:23+0200");
-            try std.testing.expectEqual(2 * s_per_hour, offset.offset);
-        }
-        {
             const offset = try Time.fromISO8601("20000212T111213+1230");
             try std.testing.expectEqual(12 * s_per_hour + 30 * s_per_min, offset.offset);
+
+            const ext_offset_millis = try Time.fromISO8601("2000-02-12T11:12:13.123-12:00");
+            try std.testing.expectEqual(-12 * s_per_hour, ext_offset_millis.offset);
+
+            const ext_offset_seconds = try Time.fromISO8601("2000-02-12T11:12:13+12:30");
+            try std.testing.expectEqual(12 * s_per_hour + 30 * s_per_min, ext_offset_seconds.offset);
+
+            const ext_offset = try Time.fromISO8601("2025-05-19T11:23+0200");
+            try std.testing.expectEqual(2 * s_per_hour, ext_offset.offset);
+
+            // offset hour is missing/too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+"));
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+0"));
+
+            // offset minute is missing/too short
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+02:"));
+            try std.testing.expectError(error.InvalidFormat, Time.fromISO8601("2025-05-19T11:23+02:5"));
         }
         {
             const basic = try Time.fromISO8601("20240224T154944");

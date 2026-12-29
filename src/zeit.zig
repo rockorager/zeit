@@ -804,8 +804,14 @@ pub const Time = struct {
                         '.' => {
                             i += 1;
                             const frac_end = std.mem.indexOfAnyPos(u8, iso, i, "Z+-") orelse iso.len;
-                            const rhs = try parseInt(u64, iso[i..frac_end], 10);
-                            const sigs = frac_end - i;
+                            // keep up to nanosecond precision and drop the
+                            // remaining digits
+                            const digits = iso[i..frac_end];
+                            const sigs = @min(digits.len, 9);
+                            const rhs = try parseInt(u64, digits[0..sigs], 10);
+                            for (digits[sigs..]) |d| {
+                                if (!std.ascii.isDigit(d)) return error.InvalidISO8601;
+                            }
                             // convert sigs to nanoseconds
                             const pow = std.math.pow(u64, 10, @as(u64, @intCast(9 - sigs)));
                             var nanos = rhs * pow;
@@ -961,6 +967,15 @@ pub const Time = struct {
             try std.testing.expectEqual(123, s_frac.millisecond);
             try std.testing.expectEqual(0, s_frac.microsecond);
             try std.testing.expectEqual(0, s_frac.nanosecond);
+
+            // digits past nanoseconds are truncated
+            const long_frac = try Time.fromISO8601("2000-02-12T11:12:13.12345678961234567890123+01:00");
+            try std.testing.expectEqual(123, long_frac.millisecond);
+            try std.testing.expectEqual(456, long_frac.microsecond);
+            try std.testing.expectEqual(789, long_frac.nanosecond);
+            try std.testing.expectEqual(s_per_hour, long_frac.offset);
+
+            try std.testing.expectError(error.InvalidISO8601, Time.fromISO8601("2000-02-12T11:12:13.1234567890x"));
         }
         {
             const offset = try Time.fromISO8601("20000212T111213+1230");
